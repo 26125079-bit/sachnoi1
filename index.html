@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>Sách Nói</title>
+<style>
+:root{--bg:#eef1f5;--card:#fff;--ink:#1b2340;--mut:#5d6685;--acc:#b4235a;--hi:#ffe58a;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#151a2e;--card:#1f2640;--ink:#eceefa;--mut:#a5adcc;--acc:#ff7aa8;--hi:#5b4a12;color-scheme:dark}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:720px;margin:auto;padding:16px 16px 210px}
+h1{font:700 2rem Georgia,serif;border-left:10px solid var(--acc);padding-left:12px;margin:8px 0 14px}
+input,select,button{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--mut);border-radius:8px;padding:10px;min-width:0}
+button{cursor:pointer}.on-tab,#play{background:var(--acc);color:var(--card);border-color:var(--acc)}
+.row{display:flex;gap:8px;margin-bottom:8px}.grow{flex:1;text-align:left}
+#q{width:100%;flex:1}
+#text{font:1.15rem/1.9 Georgia,serif}#text span{cursor:pointer}#text span.on{background:var(--hi)}
+#msg{color:var(--mut)}
+footer{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:3px solid var(--acc);padding:8px 12px calc(8px + env(safe-area-inset-bottom))}
+footer>*{max-width:720px;margin-inline:auto}footer select{flex:1;font-size:.85rem}
+#bar{display:block;width:100%;accent-color:var(--acc);padding:0;margin-bottom:8px}
+</style></head><body>
+<main>
+<h1>Sách Nói</h1>
+<div class="row"><button id="t1" class="grow on-tab">Tìm sách</button><button id="t2" class="grow">Tủ sách của tôi</button></div>
+<section id="find">
+<form class="row" id="form"><input id="q" type="search" placeholder="Tên sách hoặc tác giả"><button>Tìm</button></form>
+<div class="row"><select id="sl" class="grow" aria-label="Ngôn ngữ tìm"><option value="auto">Tự nhận dạng ngôn ngữ</option></select></div>
+<p>Hoặc tải file (PDF, DOCX, EPUB, TXT):<br><input type="file" id="file" accept=".pdf,.docx,.epub,.txt,.md"></p>
+<div id="list"></div>
+</section>
+<section id="shelf" hidden></section>
+<p id="msg" role="status"></p>
+<section id="reader" hidden>
+<h2 id="name"></h2>
+<div class="row"><select id="rl" class="grow" aria-label="Ngôn ngữ đọc"></select><select id="chap" class="grow" aria-label="Chương"></select></div>
+<div id="text"></div>
+</section>
+</main>
+<footer>
+<input type="range" id="bar" min="0" value="0" aria-label="Vị trí">
+<div class="row"><button id="prev" class="grow">Lùi câu</button><button id="play" class="grow">Nghe</button><button id="next" class="grow">Tới câu</button></div>
+<div class="row">
+<select id="voice" aria-label="Giọng đọc"></select>
+<select id="rate" aria-label="Tốc độ"><option>0.75</option><option selected>1</option><option>1.25</option><option>1.5</option><option>2</option></select>
+<select id="sleep" aria-label="Hẹn giờ"><option value="0">Không hẹn giờ</option><option value="15">15 phút</option><option value="30">30 phút</option><option value="60">60 phút</option></select>
+</div>
+</footer>
+<script>
+const $=id=>document.getElementById(id), synth=window.speechSynthesis, audio=new Audio();
+const LANGS={vi:'Tiếng Việt',en:'English',fr:'Français',es:'Español',de:'Deutsch',it:'Italiano',pt:'Português',la:'Latina',zh:'中文',ja:'日本語',ko:'한국어',ru:'Русский',ar:'العربية',el:'Ελληνικά'};
+for(const k in LANGS){$('sl').add(new Option(LANGS[k],k));$('rl').add(new Option(LANGS[k],k))}
+const get=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
+const set=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{}};
+const books=get('books',{}), pref=get('pref',{}), mem={};
+const msg=t=>$('msg').textContent=t;
+let B=null,S=[],i=0,playing=false,token=0,lang='vi',utt,dog,timer,lock,from=-1,job=0,failed=false;
+
+const dbp=new Promise((ok,no)=>{const r=indexedDB.open('sachnoi',1);r.onupgradeneeded=()=>r.result.createObjectStore('t');r.onsuccess=()=>ok(r.result);r.onerror=no});
+dbp.catch(()=>{});
+const idb=async(mode,fn)=>{const d=await dbp;return new Promise((ok,no)=>{const r=fn(d.transaction('t',mode).objectStore('t'));r.onsuccess=()=>ok(r.result);r.onerror=no})};
+function keep(id,text){mem[id]=text;idb('readwrite',s=>s.put(text,id)).catch(()=>msg('Trình duyệt không cho lưu nội dung sách.'))}
+
+function detect(t){
+  t=t.slice(0,5000).normalize('NFC');
+  const sc={ja:/[\u3040-\u30ff]/,ko:/[\uac00-\ud7af]/,zh:/[\u4e00-\u9fff]/,ru:/[\u0400-\u04ff]/,ar:/[\u0600-\u06ff]/,el:/[\u0370-\u03ff]/};
+  for(const k in sc)if(sc[k].test(t))return k;
+  if((t.match(/[ăđơưạảấầẩậắằặẹẻếềểệịọỏốồổộớờởợụủứừửựỳỷỹ]/gi)||[]).length>t.length*.01)return'vi';
+  const W={en:'the and of to is was that with',fr:'le les et des est dans que une',es:'el los las y del que una por',de:'der die und das ist nicht ein mit',it:'il che di gli della sono per non',pt:'os não que uma com dos em ao',la:'et est non cum ad quod sed enim'};
+  const words=t.toLowerCase().match(/\p{L}+/gu)||[];
+  let best='en',top=0;
+  for(const k in W){const s=W[k].split(' '),n=words.filter(w=>s.includes(w)).length;if(n>top){top=n;best=k}}
+  return best;
+}
+
+const matches=()=>(synth?.getVoices()||[]).filter(v=>v.lang.toLowerCase().split(/[-_]/)[0]===lang);
+function voices(){
+  const m=matches();
+  $('voice').replaceChildren(new Option('Giọng tự động',''),new Option('Giọng online','online'),...m.map(v=>new Option(v.name,v.name)));
+  if(pref.voice==='online'||m.some(v=>v.name===pref.voice))$('voice').value=pref.voice;
+}
+if(synth)synth.onvoiceschanged=voices;
+
+function setPlay(p){
+  playing=p;$('play').textContent=p?'Tạm dừng':'Nghe';
+  if(p)navigator.wakeLock?.request('screen').then(l=>lock=l).catch(()=>{});else lock?.release().catch(()=>{});
+}
+function halt(){token++;clearTimeout(dog);audio.pause();if(synth&&(synth.speaking||synth.pending))synth.cancel()}
+function stop(){halt();setPlay(false)}
+function say(){
+  halt();if(!playing||!S[i])return;
+  const my=token, sel=$('voice').value, m=matches(), v=m.find(v=>v.name===sel)||m.find(v=>v.localService)||m[0];
+  if(sel==='online'||!synth||(!sel&&(failed||!v)))return online(my);
+  utt=new SpeechSynthesisUtterance(S[i]);
+  if(v)utt.voice=v;utt.lang=v?v.lang:lang;utt.rate=+$('rate').value;
+  utt.onstart=()=>clearTimeout(dog);
+  utt.onend=()=>{if(my===token){clearTimeout(dog);advance()}};
+  utt.onerror=()=>{if(my===token)fallback()};
+  synth.speak(utt);synth.resume();
+  dog=setTimeout(fallback,4000);
+}
+function fallback(){failed=true;$('voice').value='online';msg('Giọng trên máy không phát được, chuyển sang giọng online.');say()}
+function online(my){
+  audio.src='https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl='+(lang==='zh'?'zh-CN':lang)+'&q='+encodeURIComponent(S[i]);
+  audio.defaultPlaybackRate=audio.playbackRate=+$('rate').value;
+  audio.onended=()=>{if(my===token)advance()};
+  audio.play().catch(e=>{if(my!==token)return;setPlay(false);msg(e.name==='NotAllowedError'?'Bấm Nghe lần nữa để phát.':'Giọng online không phát được. Kiểm tra mạng hoặc chọn giọng khác.')});
+}
+async function advance(){
+  if(i<S.length-1){i++;mark();say()}
+  else if(B.ch&&B.n<B.ch.length-1){if(await chapter(B.n+1)){setPlay(true);say()}}
+  else{B.done=true;save();setPlay(false);msg('Đã nghe hết.')}
+}
+
+function save(){
+  if(!B)return;
+  Object.assign(B,{pos:i,total:S.length,time:Date.now()});
+  const{id,...m}=B;books[id]=m;set('books',books);
+}
+function mark(){
+  const s=i-i%80;
+  if(s!==from){from=s;$('text').replaceChildren(...S.slice(s,s+80).map((t,k)=>{const e=document.createElement('span');e.textContent=t+' ';e.onclick=()=>jump(s+k);return e}))}
+  $('text').querySelector('.on')?.classList.remove('on');
+  const e=$('text').children[i-s];
+  if(e){e.classList.add('on');if(playing)e.scrollIntoView({block:'center'})}
+  $('bar').value=i;save();
+}
+function jump(n){if(!S.length)return;i=Math.max(0,Math.min(S.length-1,n));if(i<S.length-1)B.done=false;mark();say()}
+
+function load(id,m,text){
+  stop();B={...m,id};lang=B.lang;
+  S=text.split(/\n+/).flatMap(x=>x.match(/[^.!?…。！？]+[.!?…。！？"”’」』)]*/g)||[])
+    .flatMap(x=>x.length>180?x.match(/.{1,180}(\s|[,;，、]|$)|.{1,180}/g):[x])
+    .map(x=>x.trim()).filter(x=>/[\p{L}\p{N}]/u.test(x));
+  i=Math.max(0,Math.min(B.pos||0,S.length-1));from=-1;
+  $('reader').hidden=false;$('name').textContent=B.title;$('rl').value=lang;$('bar').max=Math.max(0,S.length-1);
+  $('chap').hidden=!B.ch;
+  if(B.ch){$('chap').replaceChildren(...B.ch.map((t,n)=>new Option(n?t.split('/').slice(1).join('/'):'Trang đầu',n)));$('chap').value=B.n}
+  voices();
+  if(S.length){mark();msg('Ngôn ngữ: '+LANGS[lang]+'. Bấm Nghe để bắt đầu.')}else{$('text').replaceChildren();msg('Không tìm thấy chữ. File scan dạng ảnh chưa đọc được.')}
+}
+function open_(id,info,text){keep(id,text);load(id,{...info,lang:detect(text),pos:books[id]?.pos||0},text)}
+async function resume(id){
+  const t=mem[id]||await idb('readonly',s=>s.get(id)).catch(()=>null);
+  if(!t)return msg('Nội dung đã bị xóa khỏi máy. Hãy tìm hoặc tải lại.');
+  tab(false);load(id,books[id],t);$('reader').scrollIntoView();
+}
+
+async function page(l,title){
+  const r=await fetch(`https://${l}.wikisource.org/w/api.php?`+new URLSearchParams({format:'json',origin:'*',action:'parse',page:title,prop:'text',redirects:1}));
+  const d=(await r.json()).parse, b=new DOMParser().parseFromString(d.text['*'],'text/html').body;
+  const subs=[...new Set([...b.querySelectorAll('a[href^="/wiki/"]')].map(a=>{try{return decodeURIComponent(a.getAttribute('href').slice(6).split('#')[0]).replace(/_/g,' ')}catch{return''}}).filter(t=>t.startsWith(d.title+'/')))];
+  b.querySelectorAll('style,script,.ws-noexport,.noprint,.mw-editsection,sup.reference,.references,.pagenum,.ws-pagenum,.headertemplate,#headertemplate,.toc,.licenseContainer').forEach(e=>e.remove());
+  b.querySelectorAll('br').forEach(e=>e.replaceWith('\n'));
+  b.querySelectorAll('p,div,li,dd,tr,h1,h2,h3,h4').forEach(e=>e.append('\n'));
+  return{title:d.title,text:b.textContent,subs};
+}
+async function wiki(l,title){
+  const id=l+':'+title;
+  if(books[id])return resume(id);
+  const my=++job;stop();msg('Đang mở...');
+  try{
+    const p=await page(l,title);if(my!==job)return;
+    open_(id,{title:p.title,l,ch:p.subs.length?[p.title,...p.subs]:null,n:0},p.text);
+    $('list').replaceChildren();
+    if(p.subs.length)msg('Sách có nhiều chương, hãy chọn chương.');
+  }catch{msg('Không mở được. Kiểm tra mạng rồi thử lại.')}
+}
+async function chapter(n){
+  const my=++job, book=B;stop();msg('Đang mở chương...');
+  try{
+    const p=await page(book.l,book.ch[n]);if(my!==job)return;
+    keep(book.id,p.text);load(book.id,{...book,n,pos:0,done:false,lang:detect(p.text)},p.text);return true;
+  }catch{msg('Không mở được chương này.')}
+}
+
+$('form').onsubmit=async e=>{
+  e.preventDefault();const q=$('q').value.trim(),my=++job;if(!q)return;
+  let ls=[$('sl').value];
+  if(ls[0]==='auto'){const d=detect(q);ls='vi en fr es de it pt la'.includes(d)?[...new Set(['vi',d,'en'])]:[d]}
+  msg('Đang tìm...');$('list').replaceChildren();
+  const res=await Promise.allSettled(ls.map(async l=>{
+    const r=await fetch(`https://${l}.wikisource.org/w/api.php?`+new URLSearchParams({format:'json',origin:'*',action:'query',list:'search',srsearch:q,srnamespace:0,srlimit:10}));
+    return(await r.json()).query.search.map(x=>({l,t:x.title}));
+  }));
+  if(my!==job)return;
+  const all=res.flatMap(r=>r.value||[]);
+  msg(all.length?'Chọn một tác phẩm:':res.every(r=>r.status==='rejected')?'Không kết nối được thư viện.':'Chưa thấy. Thử tên gốc của sách.');
+  $('list').replaceChildren(...all.map(x=>{const b=document.createElement('button');b.className='row grow';b.style.width='100%';b.textContent=x.t+' ('+LANGS[x.l]+')';b.onclick=()=>wiki(x.l,x.t);return b}));
+};
+
+const need=src=>new Promise((ok,no)=>{const s=document.createElement('script');s.src='https://cdnjs.cloudflare.com/ajax/libs/'+src;s.onload=ok;s.onerror=no;document.head.append(s)});
+$('file').onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  const my=++job;stop();msg('Đang đọc file...');
+  try{
+    const ext=f.name.split('.').pop().toLowerCase();let t='';
+    if(ext==='pdf'){
+      await need('pdf.js/3.11.174/pdf.min.js');
+      pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+      const p=await pdfjsLib.getDocument({data:await f.arrayBuffer()}).promise;
+      for(let n=1;n<=p.numPages;n++){const c=await(await p.getPage(n)).getTextContent();t+=c.items.map(x=>x.str+(x.hasEOL?' ':'')).join('')+' '}
+    }else if(ext==='docx'){
+      await need('mammoth/1.6.0/mammoth.browser.min.js');
+      t=(await mammoth.extractRawText({arrayBuffer:await f.arrayBuffer()})).value;
+    }else if(ext==='epub'){
+      await need('jszip/3.10.1/jszip.min.js');
+      const z=await JSZip.loadAsync(f), xml=async(p,type='application/xml')=>new DOMParser().parseFromString(await z.file(p).async('string'),type);
+      const path=(await xml('META-INF/container.xml')).querySelector('rootfile').getAttribute('full-path');
+      const opf=await xml(path), items=[...opf.getElementsByTagNameNS('*','item')];
+      for(const r of opf.getElementsByTagNameNS('*','itemref')){
+        const href=items.find(x=>x.id===r.getAttribute('idref')).getAttribute('href');
+        const d=await xml(decodeURIComponent(new URL(href,'http://x/'+path).pathname.slice(1)),'text/html');
+        d.body.querySelectorAll('p,div,li,br,h1,h2,h3').forEach(x=>x.append('\n'));
+        t+=d.body.textContent+'\n';
+      }
+    }else t=await f.text();
+    if(my===job)open_('file:'+f.name+':'+f.size,{title:f.name},t.normalize('NFC'));
+  }catch{msg('Không đọc được file này. File có thể bị khóa, hỏng, hoặc mạng đang lỗi.')}
+  e.target.value='';
+};
+
+function shelf(){
+  const el=(tag,text,cls)=>{const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;return e};
+  const all=Object.entries(books).sort((a,b)=>b[1].time-a[1].time);
+  const out=[false,true].flatMap(done=>{
+    const g=all.filter(([,m])=>!!m.done===done);
+    return g.length?[el('h2',done?'Đã nghe xong':'Đang nghe dở'),...g.map(([id,m])=>{
+      const row=el('div','','row'), pct=done?100:Math.round(100*(m.pos||0)/(m.total||1));
+      const a=el('button',m.title+(m.ch?`, chương ${m.n+1}/${m.ch.length}`:'')+`, ${pct}%`,'grow'), x=el('button','Xóa');
+      a.onclick=()=>resume(id);
+      x.onclick=()=>{if(!confirm('Xóa "'+m.title+'" khỏi tủ sách?'))return;if(B?.id===id){stop();B=null;S=[];$('reader').hidden=true}delete books[id];delete mem[id];set('books',books);idb('readwrite',s=>s.delete(id)).catch(()=>{});shelf()};
+      row.append(a,x);return row})]:[];
+  });
+  $('shelf').replaceChildren(...out.length?out:[el('p','Chưa có sách nào. Mở một cuốn, trang sẽ tự lưu.')]);
+}
+function tab(s){$('find').hidden=s;$('shelf').hidden=!s;$('t1').classList.toggle('on-tab',!s);$('t2').classList.toggle('on-tab',s);if(s)shelf()}
+$('t1').onclick=()=>tab(false);$('t2').onclick=()=>tab(true);
+function toggle(){if(!S.length)return msg('Hãy chọn sách hoặc tải file trước.');if(playing)return stop();if(B.done&&i===S.length-1){i=0;B.done=false;mark()}setPlay(true);say()}
+$('play').onclick=toggle;$('prev').onclick=()=>jump(i-1);$('next').onclick=()=>jump(i+1);$('bar').onchange=e=>jump(+e.target.value);
+$('chap').onchange=e=>chapter(+e.target.value);
+$('rl').onchange=e=>{if(!B)return;lang=B.lang=e.target.value;failed=false;voices();save();say()};
+$('voice').onchange=e=>{pref.voice=e.target.value;set('pref',pref);failed=false;say()};
+$('rate').value=pref.rate||'1';$('rate').onchange=e=>{pref.rate=e.target.value;set('pref',pref);say()};
+$('sleep').onchange=e=>{clearTimeout(timer);if(+e.target.value)timer=setTimeout(stop,e.target.value*60000)};
+if(navigator.mediaSession)for(const[a,f]of[['play',toggle],['pause',stop],['previoustrack',()=>jump(i-1)],['nexttrack',()=>jump(i+1)]])navigator.mediaSession.setActionHandler(a,f);
+voices();
+if(Object.values(books).some(m=>!m.done))tab(true);
+</script>
+</body></html>
